@@ -1,0 +1,27 @@
+{
+  "name": "particle-sword",
+  "version": "1.0.0",
+  "description": "Particle Sword - hand gesture desktop app",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.particlearsenal.sword",
+    "productName": "御剑 Particle Arsenal",
+    "files": [
+      "index.html",
+      "main.js",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable",
+      "artifactName": "御剑-Particle-Arsenal-${version}.exe"
+    }
+  }
+}

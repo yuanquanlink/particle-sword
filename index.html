@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>御剑 · HandLandmarker</title>
+  <style>
+    * { box-sizing: border-box; } html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#020714; color:#dffaff; font-family: ui-sans-serif, system-ui, "Microsoft YaHei", sans-serif; }
+    #app, canvas { position:fixed; inset:0; width:100%; height:100%; } #video { display:none; }
+    #debug { position:fixed; right:18px; bottom:18px; width:190px; aspect-ratio:4/3; border:1px solid #4eeaff77; border-radius:12px; transform:scaleX(-1); background:#071222; object-fit:cover; opacity:.9; display:none; }
+    .hud { position:fixed; inset:0; pointer-events:none; padding:20px; display:flex; justify-content:space-between; align-items:flex-start; }
+    .brand { letter-spacing:.24em; font-size:12px; color:#a6dce8; text-shadow:0 0 16px #48e7ff; }.brand b{display:block;color:#f3ffff;font-size:19px;margin-top:7px;letter-spacing:.32em}
+    .panel { text-align:right; }.state { font-size:13px; color:#c6f8ff; padding:8px 13px; border:1px solid #6eefff77; border-radius:999px; background:#061426a8; box-shadow:0 0 18px #31dbff22; }.state i { display:inline-block;width:7px;height:7px;background:#68f7ff;border-radius:50%;box-shadow:0 0 9px #68f7ff;margin-right:8px; }
+    .tip { margin-top:10px; font-size:11px; color:#8caebd; }.controls { position:fixed; left:20px; bottom:20px; pointer-events:auto; display:flex; gap:8px; }
+    button { color:#c9f7ff; background:#071b2cbb; border:1px solid #51d9ec77; border-radius:8px; padding:8px 11px; cursor:pointer; font:inherit; font-size:12px; } button:hover { background:#0c3349; }
+    #notice { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); padding:14px 18px; background:#071326e6; border:1px solid #52e4ff77; border-radius:10px; font-size:13px; text-align:center; max-width:330px; line-height:1.7; }
+  </style>
+</head>
+<body>
+  <div id="app"></div><video id="video" autoplay playsinline muted></video><canvas id="debug"></canvas>
+  <div class="hud"><div class="brand">PARTICLE ARSENAL<b>御 剑</b></div><div class="panel"><div class="state"><i></i><span id="state">游离态</span></div><div class="tip">张开五指后快速握拳 · 聚剑<br>甩动手掌 · 御剑飞行 · 张开手掌 · 散剑</div></div></div>
+  <div class="controls"><button id="debugBtn">显示关键点</button><button id="fullBtn">全屏</button></div><div id="notice">正在请求摄像头与手势模型…</div>
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js';
+    import { EffectComposer } from 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/postprocessing/UnrealBloomPass.js';
+    import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+    const N=3800, app=document.querySelector('#app'), video=document.querySelector('#video'), debug=document.querySelector('#debug'), ctx=debug.getContext('2d');
+    const note=document.querySelector('#notice'), stateLabel=document.querySelector('#state');
+    const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,100); camera.position.z=9;
+    const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight); renderer.setClearColor(0x020714); app.appendChild(renderer.domElement);
+    const composer=new EffectComposer(renderer); composer.addPass(new RenderPass(scene,camera)); composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),1.45,.6,.12));
+    const positions=new Float32Array(N*3), colors=new Float32Array(N*3), home=new Float32Array(N*3), target=new Float32Array(N*3), start=new Float32Array(N*3), phase=new Float32Array(N), blade=new Uint8Array(N);
+    const colCold=new THREE.Color('#247787'), colBright=new THREE.Color('#d9ffff'), colGold=new THREE.Color('#ffbe65');
+    for(let i=0;i<N;i++){ const j=i*3; home[j]=(Math.random()-.5)*16;home[j+1]=(Math.random()-.5)*10;home[j+2]=(Math.random()-.5)*7; positions[j]=home[j];positions[j+1]=home[j+1];positions[j+2]=home[j+2];phase[i]=Math.random()*6.28; }
+    const geo=new THREE.BufferGeometry(); geo.setAttribute('position',new THREE.BufferAttribute(positions,3)); geo.setAttribute('color',new THREE.BufferAttribute(colors,3));
+    const mat=new THREE.PointsMaterial({size:.055,vertexColors:true,transparent:true,opacity:.9,blending:THREE.AdditiveBlending,depthWrite:false,sizeAttenuation:true}); const cloud=new THREE.Points(geo,mat); scene.add(cloud);
+    const sword=new THREE.Group(); scene.add(sword); let mode='idle', modeAt=performance.now(), aggregateAt=0, burst=0, hand=null, lastPalm=null, lastPalmAt=0, palmVelocity=new THREE.Vector3(), swordVelocity=new THREE.Vector3(), showing=false;
+    const setState=(x)=>{stateLabel.textContent=x};
+    function makeSword(){ for(let i=0;i<N;i++){const j=i*3, r=Math.random(); let x,y,z; if(r<.78){ blade[i]=1; y=.2+Math.random()*5.3; const width=.08+(.27*(1-y/5.7)); x=(Math.random()-.5)*width*2; z=(Math.random()-.5)*width*1.2; if(y>5.05){x*= (5.7-y)/.65;z*= (5.7-y)/.65;} } else { blade[i]=0; y=-.1-Math.random()*1.45; const w=y>-.65?.24:.42; x=(Math.random()-.5)*w*2;z=(Math.random()-.5)*w; } target[j]=x;target[j+1]=y-2.0;target[j+2]=z; start[j]=positions[j];start[j+1]=positions[j+1];start[j+2]=positions[j+2]; } }
+    function gather(){ if(mode==='idle'||mode==='scattered'){ makeSword(); mode='gather'; aggregateAt=performance.now(); setState('聚合中'); }}
+    function scatter(){ if(mode==='idle'||mode==='scattered')return; mode='scatter';modeAt=performance.now();setState('游离态'); for(let i=0;i<N;i++){const j=i*3;home[j]=(Math.random()-.5)*16;home[j+1]=(Math.random()-.5)*10;home[j+2]=(Math.random()-.5)*7;start[j]=positions[j];start[j+1]=positions[j+1];start[j+2]=positions[j+2];} }
+    function gesture(lm){ const palm=new THREE.Vector3((.5-lm[9].x)*12,(.5-lm[9].y)*8,0); const tips=[4,8,12,16,20], wrist=lm[0]; const openness=tips.reduce((a,k)=>a+Math.hypot(lm[k].x-wrist.x,lm[k].y-wrist.y),0)/5; const open=openness>.31, fist=openness<.20;
+      const now=performance.now(); if(lastPalm){palmVelocity.copy(palm).sub(lastPalm).multiplyScalar(1000/Math.max(16,now-lastPalmAt));}lastPalm=palm;lastPalmAt=now;hand={palm,open,fist};
+      if(open && (mode==='ready'||mode==='held'||mode==='flight'||mode==='gather')) scatter();
+      if(fist && mode==='idle') gather();
+    }
+    function updateParticles(t){const p=geo.attributes.position.array,c=geo.attributes.color.array,now=performance.now(); let completion=0;
+      if(mode==='gather'){completion=Math.min(1,(now-aggregateAt)/1000); const e=1-Math.pow(1-completion,3); for(let i=0;i<N;i++){const j=i*3, a=phase[i], swirl=(1-e)*.45; p[j]=THREE.MathUtils.lerp(start[j],target[j]+Math.cos(a+e*12)*swirl,e);p[j+1]=THREE.MathUtils.lerp(start[j+1],target[j+1]+Math.sin(a+e*12)*swirl,e);p[j+2]=THREE.MathUtils.lerp(start[j+2],target[j+2]+Math.cos(a+e*9)*swirl,e);} if(completion===1){mode='ready';burst=1;setState('待命');}}
+      else if(mode==='scatter'){const e=Math.min(1,(now-modeAt)/650);for(let i=0;i<N;i++){const j=i*3;p[j]=THREE.MathUtils.lerp(start[j],home[j],e);p[j+1]=THREE.MathUtils.lerp(start[j+1],home[j],e);p[j+2]=THREE.MathUtils.lerp(start[j+2],home[j],e);}if(e===1)mode='idle';}
+      else if(mode==='idle'){for(let i=0;i<N;i++){const j=i*3;p[j]=home[j]+Math.sin(t*.0007+phase[i])*.07;p[j+1]=home[j+1]+Math.cos(t*.0008+phase[i])*.07;p[j+2]=home[j+2]+Math.sin(t*.0005+phase[i])*.05;}}
+      if(mode==='ready'||mode==='flight'){const speed=palmVelocity.length(); if(hand?.fist&&speed>8){mode='flight'; swordVelocity.copy(palmVelocity).multiplyScalar(.055);setState('飞行态');} if(mode==='flight'){sword.position.addScaledVector(swordVelocity,.016); swordVelocity.multiplyScalar(.985); if(swordVelocity.length()<.15){mode='ready';setState('待命');}} else if(hand){sword.position.lerp(hand.palm,.08); const angle=Math.atan2(palmVelocity.y,palmVelocity.x)-Math.PI/2; sword.rotation.z=THREE.MathUtils.lerp(sword.rotation.z,angle,.1);} }
+      burst*=.89; sword.scale.setScalar(1+burst*.35); for(let i=0;i<N;i++){const j=i*3; const cc=(mode==='idle'||mode==='scatter')?colCold:(blade[i]?colBright:colGold); const pulse=.78+Math.sin(t*.004+phase[i])*.22;c[j]=cc.r*pulse;c[j+1]=cc.g*pulse;c[j+2]=cc.b*pulse;}geo.attributes.position.needsUpdate=true;geo.attributes.color.needsUpdate=true;
+    }
+    function drawDebug(lm){if(!showing)return;ctx.drawImage(video,0,0,debug.width,debug.height);ctx.fillStyle='#6ff';lm.forEach(p=>{ctx.beginPath();ctx.arc(p.x*debug.width,p.y*debug.height,3,0,7);ctx.fill()})}
+    const waitFor=(promise,ms)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error('timeout')),ms))]);
+    async function init(){try{note.textContent='正在请求摄像头权限…';const stream=await waitFor(navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'},audio:false}),12000);video.srcObject=stream;await video.play();note.textContent='摄像头已连接，正在加载手势模型…'; const vision=await waitFor(FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'),15000); const landmarker=await waitFor(HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1}),20000);note.remove(); let last=0; const detect=(now)=>{requestAnimationFrame(detect);if(video.readyState<2||now-last<33)return;last=now;const result=landmarker.detectForVideo(video,now); if(result.landmarks?.[0]){gesture(result.landmarks[0]);drawDebug(result.landmarks[0]);}else{hand=null; if(mode==='ready')setState('待命');}};requestAnimationFrame(detect);}catch(e){note.innerHTML=e.message==='timeout'?'加载超时。<br>请确认网络可访问 jsDelivr 与 Google MediaPipe 模型，随后刷新页面重试。':'无法打开摄像头。<br>请使用 Chrome/Edge，并在地址栏允许摄像头权限。';console.error(e)}}
+    document.querySelector('#debugBtn').onclick=()=>{showing=!showing;debug.style.display=showing?'block':'none';document.querySelector('#debugBtn').textContent=showing?'隐藏关键点':'显示关键点'};document.querySelector('#fullBtn').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+    addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight)});function loop(t){requestAnimationFrame(loop);updateParticles(t);composer.render()}requestAnimationFrame(loop);init();
+  </script>
+</body></html>
